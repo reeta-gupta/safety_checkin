@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { markSafe, sendSos } from "../services/api";
+import { getPosition, type Position } from "../services/location";
 
 const SECONDS = 10;
 const KEY = "sosTrips";
@@ -13,13 +14,19 @@ export function useSos() {
   const [left, setLeft] = useState(SECONDS);
   const deadline = useRef(0);
   const busy = useRef(false);
+  const position = useRef<Promise<Position | null>>(Promise.resolve(null));
+  const [withLocation, setWithLocation] = useState(false);
 
   async function send() {
     if (busy.current) return;
     busy.current = true;
     setState("sending");
     try {
-      const { trip_id } = await sendSos();
+      // wait 2 seconds at most, then send without location
+      const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000));
+      const found = await Promise.race([position.current, late]);
+      const { trip_id } = await sendSos(found);
+      setWithLocation(found !== null);
       localStorage.setItem(KEY, JSON.stringify([...openTrips(), trip_id]));
       setState("sent");
     } catch {
@@ -42,6 +49,7 @@ export function useSos() {
   }, [state]);
 
   function start() {
+    position.current = getPosition(); // look up during the countdown
     deadline.current = Date.now() + SECONDS * 1000;
     setLeft(SECONDS);
     setState("counting");
@@ -63,7 +71,7 @@ export function useSos() {
     }
   }
 
-  return { state, left, start, send, safe, cancel: () => setState("idle") };
+  return { state, withLocation, left, start, send, safe, cancel: () => setState("idle") };
 }
 
 export type Sos = ReturnType<typeof useSos>;

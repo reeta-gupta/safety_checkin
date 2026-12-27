@@ -18,7 +18,10 @@ CREATE TABLE trips (
   expected_at TIMESTAMPTZ NOT NULL,
   status TEXT NOT NULL DEFAULT 'active'
     CHECK (status IN ('active','safe','overdue','alerted')),
-  is_sos BOOLEAN NOT NULL DEFAULT false
+  is_sos BOOLEAN NOT NULL DEFAULT false,
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
+  accuracy DOUBLE PRECISION
 );
 
 CREATE TABLE alerts (
@@ -27,5 +30,6 @@ CREATE TABLE alerts (
   contact_id INT NOT NULL REFERENCES contacts(id),
   attempts INT NOT NULL DEFAULT 0,
   sent_at TIMESTAMPTZ,
+  safe_sent_at TIMESTAMPTZ,
   UNIQUE (trip_id, contact_id)
 );

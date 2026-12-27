@@ -4,7 +4,7 @@ import Card from "../components/common/Card";
 import type { Sos } from "../hooks/useSos";
 
 export default function SosPage() {
-  const { state, left, start, send, safe, cancel } = useOutletContext<Sos>();
+  const { state, withLocation, left, start, send, safe, cancel } = useOutletContext<Sos>();
 
   return (
     <div className="space-y-4 text-center">
@@ -18,6 +18,8 @@ export default function SosPage() {
         {state === "safe" && "Marked safe."}
         {state === "safeFailed" && "NOT marked safe. Try again."}
       </p>
+
+      {state === "sent" && withLocation && <p>Your location was included.</p>}
 
       {state === "counting" ? (
         <>
@@ -46,7 +48,7 @@ export default function SosPage() {
 
       <Card tone="lavender">
         <p>
-          Keep this screen open during the countdown. This app does not contact the police
+          Keep this screen open during the countdown. Allow location so your contacts get a map link. This app does not contact the police
           and does not replace 112.
         </p>
       </Card>

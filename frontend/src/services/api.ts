@@ -1,3 +1,5 @@
+import type { Position } from "./location";
+
 const USER_ID = 1; // until login is added
 
 async function post(url: string, body?: object) {
@@ -11,5 +13,6 @@ async function post(url: string, body?: object) {
   return res.json();
 }
 
-export const sendSos = (): Promise<{ trip_id: number }> => post("/sos", { user_id: USER_ID });
+export const sendSos = (position: Position | null): Promise<{ trip_id: number }> =>
+  post("/sos", { user_id: USER_ID, ...position });
 export const markSafe = (tripId: number) => post(`/trips/${tripId}/safe`);

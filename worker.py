@@ -29,7 +29,8 @@ def check():
             "ON CONFLICT (trip_id, contact_id) DO NOTHING"
         )
         pending = conn.execute(
-            "SELECT a.id, t.id, t.destination, u.name, c.telegram_chat_id, t.is_sos "
+            "SELECT a.id, t.id, t.destination, u.name, c.telegram_chat_id, t.is_sos, "
+            "t.lat, t.lng, t.accuracy "
             "FROM alerts a "
             "JOIN trips t ON t.id = a.trip_id "
             "JOIN users u ON u.id = t.user_id "
@@ -37,7 +38,7 @@ def check():
             "WHERE a.sent_at IS NULL AND t.status IN ('overdue', 'alerted')"
         ).fetchall()
 
-        for alert_id, trip_id, destination, name, chat_id, is_sos in pending:
+        for alert_id, trip_id, destination, name, chat_id, is_sos, lat, lng, accuracy in pending:
             conn.execute(
                 "UPDATE alerts SET attempts = attempts + 1 WHERE id = %s",
                 (alert_id,),
@@ -47,6 +48,10 @@ def check():
             else:
                 text = (f"{name} has not checked in from the trip to "
                         f"{destination}. Please call them.")
+            if lat is not None and lng is not None:
+                text += f"\nLast known location: https://maps.google.com/?q={lat},{lng}"
+                if accuracy is not None:
+                    text += f" (accurate to about {accuracy:.0f} m)"
             try:
                 send(chat_id, text)
             except OSError as error:
@@ -61,6 +66,7 @@ def check():
                 (trip_id,),
             )
             print(f"Alert sent for trip {trip_id}", flush=True)
+
 
 def notify_safe():
     with connect(autocommit=True) as conn:
@@ -81,10 +87,11 @@ def notify_safe():
                 print(f"Send failed, will retry: {error}", flush=True)
                 continue
             conn.execute(
-                "UPDATE alerts SET safe_sent_at = now() WHERE id = %s",
-                (alert_id,),
+                "UPDATE alerts SET safe_sent_at = now() WHERE id = %s", (alert_id,)
             )
             print("Safe message sent", flush=True)
+
+
 if __name__ == "__main__":
     os.environ["TELEGRAM_TOKEN"]  # stop at once if the token is missing
     print("Worker started", flush=True)

@@ -3,7 +3,7 @@ from pathlib import Path
 import psycopg
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 from db import connect
 
@@ -19,6 +19,10 @@ class Trip(BaseModel):
 
 class Sos(BaseModel):
     user_id: int
+    # optional: SOS must work even without location
+    lat: float | None = Field(None, ge=-90, le=90)
+    lng: float | None = Field(None, ge=-180, le=180)
+    accuracy: float | None = Field(None, ge=0)  # metres
 
 
 @app.get("/")
@@ -47,9 +51,10 @@ def start_trip(trip: Trip):
 @app.post("/sos", status_code=201)
 def send_sos(sos: Sos):
     trip_id = insert_trip(
-        "INSERT INTO trips (user_id, destination, expected_at, status, is_sos) "
-        "VALUES (%s, 'SOS', now(), 'overdue', true) RETURNING id",
-        (sos.user_id,),
+        "INSERT INTO trips (user_id, destination, expected_at, status, is_sos, "
+        "lat, lng, accuracy) "
+        "VALUES (%s, 'SOS', now(), 'overdue', true, %s, %s, %s) RETURNING id",
+        (sos.user_id, sos.lat, sos.lng, sos.accuracy),
     )
     return {"trip_id": trip_id, "status": "overdue"}
 
