@@ -1,5 +1,6 @@
 import { History, Home, MapPin, ShieldCheck, Siren, Users } from "lucide-react";
-import { NavLink, Outlet } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import { useSos } from "../hooks/useSos";
 
 const links = [
   { to: "/", label: "Home", icon: Home },
@@ -10,6 +11,9 @@ const links = [
 ];
 
 export default function AppLayout() {
+  const sos = useSos();
+  const { pathname } = useLocation();
+
   return (
     <div className="min-h-screen md:flex">
       <header className="flex items-center gap-2 bg-white p-4 shadow-card md:hidden">
@@ -43,7 +47,12 @@ export default function AppLayout() {
       </nav>
 
       <main className="mx-auto w-full max-w-4xl p-4 pb-28 md:p-10">
-        <Outlet />
+        {sos.state === "counting" && pathname !== "/sos" && (
+          <Link to="/sos" className="mb-4 block rounded-xl bg-sos p-4 font-bold text-white">
+            SOS sends in {sos.left}s. Tap to cancel.
+          </Link>
+        )}
+        <Outlet context={sos} />
       </main>
     </div>
   );
