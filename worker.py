@@ -1,0 +1,97 @@
+import os
+import time
+import urllib.parse
+import urllib.request
+
+import psycopg
+
+from db import connect
+
+
+def send(chat_id, text):
+    token = os.environ["TELEGRAM_TOKEN"]
+    data = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode()
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    urllib.request.urlopen(url, data=data, timeout=10)
+
+
+def check():
+    with connect(autocommit=True) as conn:  # save each change immediately
+        conn.execute(
+            "UPDATE trips SET status = 'overdue' "
+            "WHERE status = 'active' AND expected_at < now()"
+        )
+        conn.execute(
+            "INSERT INTO alerts (trip_id, contact_id) "
+            "SELECT t.id, c.id FROM trips t "
+            "JOIN contacts c ON c.user_id = t.user_id "
+            "WHERE t.status = 'overdue' "
+            "ON CONFLICT (trip_id, contact_id) DO NOTHING"
+        )
+        pending = conn.execute(
+            "SELECT a.id, t.id, t.destination, u.name, c.telegram_chat_id, t.is_sos "
+            "FROM alerts a "
+            "JOIN trips t ON t.id = a.trip_id "
+            "JOIN users u ON u.id = t.user_id "
+            "JOIN contacts c ON c.id = a.contact_id "
+            "WHERE a.sent_at IS NULL AND t.status IN ('overdue', 'alerted')"
+        ).fetchall()
+
+        for alert_id, trip_id, destination, name, chat_id, is_sos in pending:
+            conn.execute(
+                "UPDATE alerts SET attempts = attempts + 1 WHERE id = %s",
+                (alert_id,),
+            )
+            if is_sos:
+                text = f"SOS: {name} needs help. Please call them now."
+            else:
+                text = (f"{name} has not checked in from the trip to "
+                        f"{destination}. Please call them.")
+            try:
+                send(chat_id, text)
+            except OSError as error:
+                print(f"Send failed, will retry: {error}", flush=True)
+                continue
+            conn.execute(
+                "UPDATE alerts SET sent_at = now() WHERE id = %s", (alert_id,)
+            )
+            conn.execute(
+                "UPDATE trips SET status = 'alerted' "
+                "WHERE id = %s AND status = 'overdue'",
+                (trip_id,),
+            )
+            print(f"Alert sent for trip {trip_id}", flush=True)
+
+def notify_safe():
+    with connect(autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT a.id, u.name, c.telegram_chat_id "
+            "FROM alerts a "
+            "JOIN trips t ON t.id = a.trip_id "
+            "JOIN users u ON u.id = t.user_id "
+            "JOIN contacts c ON c.id = a.contact_id "
+            "WHERE t.status = 'safe' AND a.sent_at IS NOT NULL "
+            "AND a.safe_sent_at IS NULL"
+        ).fetchall()
+
+        for alert_id, name, chat_id in rows:
+            try:
+                send(chat_id, f"{name} tapped I'm safe.")
+            except OSError as error:
+                print(f"Send failed, will retry: {error}", flush=True)
+                continue
+            conn.execute(
+                "UPDATE alerts SET safe_sent_at = now() WHERE id = %s",
+                (alert_id,),
+            )
+            print("Safe message sent", flush=True)
+if __name__ == "__main__":
+    os.environ["TELEGRAM_TOKEN"]  # stop at once if the token is missing
+    print("Worker started", flush=True)
+    while True:
+        try:
+            check()
+            notify_safe()
+        except psycopg.OperationalError as error:
+            print(f"Database unavailable, will retry: {error}", flush=True)
+        time.sleep(10)

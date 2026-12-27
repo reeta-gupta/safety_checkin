@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Safety Check-in</title>
+<style>
+  body { font-family: sans-serif; max-width: 420px; margin: auto; padding: 16px; }
+  input, button, a { box-sizing: border-box; width: 100%; font-size: 18px;
+    padding: 14px; margin: 6px 0; border-radius: 10px; border: 1px solid #999; }
+  a { display: block; text-align: center; }
+  #sos { background: #b00020; color: white; font-size: 28px; padding: 28px; }
+  #status { font-weight: bold; min-height: 24px; }
+</style>
+</head>
+<body>
+<h1>Safety Check-in</h1>
+<p id="status"></p>
+<button id="sos">SOS</button>
+<a href="tel:112">Call 112</a>
+<h2>Start a trip</h2>
+<input id="destination" placeholder="Destination, e.g. Hostel">
+<input id="minutes" type="number" min="1" placeholder="Reach in how many minutes?">
+<button id="start">Start trip</button>
+<button id="safe">I'm safe</button>
+<script>
+const USER_ID = 1; // until login is added
+const $ = id => document.getElementById(id);
+const show = text => $("status").textContent = text;
+const openTrips = () => JSON.parse(localStorage.getItem("trips") || "[]");
+const saveTrips = list => localStorage.setItem("trips", JSON.stringify(list));
+
+async function post(url, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
+}
+
+$("sos").onclick = async () => {
+  show("Sending SOS...");
+  try {
+    const data = await post("/sos", { user_id: USER_ID });
+    saveTrips([...openTrips(), data.trip_id]);
+    show("SOS received by server. Call 112 if in danger.");
+  } catch { show("SOS NOT sent. Call 112 now."); }
+};
+
+$("start").onclick = async () => {
+  const destination = $("destination").value.trim();
+  const minutes = Number($("minutes").value);
+  if (!destination || !(minutes > 0)) return show("Enter destination and minutes.");
+  try {
+    const data = await post("/trips", {
+      user_id: USER_ID,
+      destination,
+      expected_at: new Date(Date.now() + minutes * 60000).toISOString()
+    });
+    saveTrips([...openTrips(), data.trip_id]);
+    show("Trip started. Tap I'm safe when you reach.");
+  } catch { show("Trip NOT started. Check your connection."); }
+};
+
+$("safe").onclick = async () => {
+  if (!openTrips().length) return show("No open trip on this phone.");
+  try {
+    for (const id of openTrips()) {
+      try { await post(`/trips/${id}/safe`); }
+      catch (e) { if (e.message !== "404") throw e; }
+      saveTrips(openTrips().filter(x => x !== id));
+    }
+    show("Marked safe.");
+  } catch { show("NOT marked safe. Try again."); }
+};
+</script>
+</body>
+</html>
