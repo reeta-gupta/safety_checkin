@@ -13,6 +13,10 @@ async function post(url: string, body?: object) {
   return res.json();
 }
 
-export const sendSos = (position: Position | null): Promise<{ trip_id: number }> =>
-  post("/sos", { user_id: USER_ID, ...position });
+export const startSos = (delay: number): Promise<{ trip_id: number }> =>
+  post("/sos", { user_id: USER_ID, delay });
+export const cancelSos = (tripId: number) => post(`/trips/${tripId}/cancel`);
+export const sendSosNow = (tripId: number) => post(`/trips/${tripId}/send-now`);
+export const sendLocation = (tripId: number, position: Position) =>
+  post(`/trips/${tripId}/location`, position);
 export const markSafe = (tripId: number) => post(`/trips/${tripId}/safe`);

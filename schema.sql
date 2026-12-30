@@ -21,7 +21,8 @@ CREATE TABLE trips (
   is_sos BOOLEAN NOT NULL DEFAULT false,
   lat DOUBLE PRECISION,
   lng DOUBLE PRECISION,
-  accuracy DOUBLE PRECISION
+  accuracy DOUBLE PRECISION,
+  location_updated_at TIMESTAMPTZ
 );
 
 CREATE TABLE alerts (
@@ -31,5 +32,8 @@ CREATE TABLE alerts (
   attempts INT NOT NULL DEFAULT 0,
   sent_at TIMESTAMPTZ,
   safe_sent_at TIMESTAMPTZ,
+  live_message_id BIGINT,
+  live_pushed_at TIMESTAMPTZ,
+  live_stopped BOOLEAN NOT NULL DEFAULT false,
   UNIQUE (trip_id, contact_id)
 );

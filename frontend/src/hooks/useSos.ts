@@ -1,59 +1,148 @@
 import { useEffect, useRef, useState } from "react";
-import { markSafe, sendSos } from "../services/api";
+import { cancelSos, markSafe, sendLocation, sendSosNow, startSos } from "../services/api";
 import { getPosition, type Position } from "../services/location";
 
 const SECONDS = 10;
 const KEY = "sosTrips";
+const DEADLINE = "sosDeadline";
 const openTrips = (): number[] => JSON.parse(localStorage.getItem(KEY) || "[]");
+const savedDeadline = () => Number(localStorage.getItem(DEADLINE) || 0);
+const removeTrip = (id: number) =>
+  localStorage.setItem(KEY, JSON.stringify(openTrips().filter((x) => x !== id)));
 
-export type SosState = "idle" | "counting" | "sending" | "sent" | "failed" | "safe" | "safeFailed";
+export type SosState = "idle" | "counting" | "offline" | "sent" | "safe" | "safeFailed";
 
-// Lives in the layout, so changing pages does not stop the countdown.
+// The server runs the real countdown. This one only shows it.
 export function useSos() {
-  const [state, setState] = useState<SosState>(openTrips().length ? "sent" : "idle");
+  const [state, setState] = useState<SosState>(() => {
+    if (!openTrips().length) return "idle";
+    return savedDeadline() > Date.now() ? "counting" : "sent";
+  });
   const [left, setLeft] = useState(SECONDS);
-  const deadline = useRef(0);
-  const busy = useRef(false);
-  const position = useRef<Promise<Position | null>>(Promise.resolve(null));
+  const [note, setNote] = useState("");
   const [withLocation, setWithLocation] = useState(false);
+  const attempt = useRef(0); // changes on cancel, to stop retries
+  const current = useRef<number | null>(state === "counting" ? openTrips().at(-1)! : null);
 
-  async function send() {
-    if (busy.current) return;
-    busy.current = true;
-    setState("sending");
-    try {
-      // wait 2 seconds at most, then send without location
-      const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000));
-      const found = await Promise.race([position.current, late]);
-      const { trip_id } = await sendSos(found);
-      setWithLocation(found !== null);
-      localStorage.setItem(KEY, JSON.stringify([...openTrips(), trip_id]));
-      setState("sent");
-    } catch {
-      setState("failed");
+  // Tell the server at once, and keep trying if it cannot be reached.
+  async function register(mine: number) {
+    while (attempt.current === mine) {
+      const remaining = Math.max(Math.ceil((savedDeadline() - Date.now()) / 1000), 0);
+      try {
+        const { trip_id } = await startSos(remaining);
+        if (attempt.current !== mine) {
+          await cancelSos(trip_id).catch(() => {}); // cancelled while we were sending
+          return;
+        }
+        localStorage.setItem(KEY, JSON.stringify([...openTrips(), trip_id]));
+        current.current = trip_id;
+        setNote("");
+        setState(remaining ? "counting" : "sent");
+        const position = await getPosition();
+        if (position) {
+          await sendLocation(trip_id, position).then(() => setWithLocation(true), () => {});
+        }
+        return;
+      } catch {
+        setNote("Not reaching the server yet. Still trying. Call 112 if in danger.");
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
     }
-    busy.current = false;
+  }
+
+  function start() {
+    localStorage.setItem(DEADLINE, String(Date.now() + SECONDS * 1000));
+    current.current = null;
+    setLeft(SECONDS);
+    setNote("");
+    setWithLocation(false);
+    setState("counting");
+    register(++attempt.current);
   }
 
   useEffect(() => {
     if (state !== "counting") return;
-    const timer = setInterval(() => {
-      const remaining = Math.ceil((deadline.current - Date.now()) / 1000);
+    const tick = () => {
+      const remaining = Math.ceil((savedDeadline() - Date.now()) / 1000);
       setLeft(Math.max(remaining, 0));
-      if (remaining <= 0) {
-        clearInterval(timer);
-        send();
-      }
-    }, 200);
+      if (remaining <= 0) setState(current.current === null ? "offline" : "sent");
+    };
+    tick();
+    const timer = setInterval(tick, 200);
     return () => clearInterval(timer);
   }, [state]);
 
-  function start() {
-    position.current = getPosition(); // look up during the countdown
-    deadline.current = Date.now() + SECONDS * 1000;
-    setLeft(SECONDS);
-    setState("counting");
+  function finishCancel(message: string) {
+    attempt.current++;
+    localStorage.removeItem(DEADLINE);
+    setNote(message);
+    setState(openTrips().length ? "sent" : "idle");
   }
+
+  async function cancel() {
+    const id = current.current;
+    if (id === null) return finishCancel("Cancelled.");
+    try {
+      await cancelSos(id);
+      removeTrip(id);
+      current.current = null;
+      finishCancel("Cancelled. No alert was sent.");
+    } catch (error) {
+      if ((error as Error).message === "409") {
+        finishCancel("Too late to cancel. Tap I'm safe to tell your contacts.");
+        setState("sent");
+      } else {
+        setNote("NOT cancelled. The SOS will still be sent. Try again.");
+      }
+    }
+  }
+
+  async function sendNow() {
+    const id = current.current;
+    if (id === null) return setNote("Not reaching the server. Call 112.");
+    try {
+      await sendSosNow(id);
+      localStorage.removeItem(DEADLINE);
+      setState("sent");
+    } catch {
+      setNote("Could not send early. It will still send when the countdown ends.");
+    }
+  }
+
+  // Share new positions while an SOS is open and this page stays open.
+  const [sharedAt, setSharedAt] = useState("");
+  useEffect(() => {
+    if (state === "safe" || !openTrips().length || !navigator.geolocation) return;
+    let lastSent = 0;
+    let latest: Position | null = null;
+    async function share() {
+      if (!latest || Date.now() - lastSent < 15000) return;
+      const position = latest;
+      latest = null;
+      lastSent = Date.now();
+      try {
+        for (const id of openTrips()) await sendLocation(id, position);
+        setSharedAt(new Date().toLocaleTimeString());
+      } catch {
+        latest = latest ?? position; // try again
+        setSharedAt("");
+      }
+    }
+    const watch = navigator.geolocation.watchPosition(
+      ({ coords }) => {
+        latest = { lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy };
+        share();
+      },
+      () => setSharedAt(""),
+      { enableHighAccuracy: true },
+    );
+    const timer = setInterval(share, 5000);
+    return () => {
+      navigator.geolocation.clearWatch(watch);
+      clearInterval(timer);
+      setSharedAt("");
+    };
+  }, [state]);
 
   async function safe() {
     try {
@@ -65,13 +154,14 @@ export function useSos() {
         }
         localStorage.setItem(KEY, JSON.stringify(openTrips().filter((x) => x !== id)));
       }
+      localStorage.removeItem(DEADLINE);
       setState("safe");
     } catch {
       setState("safeFailed");
     }
   }
 
-  return { state, withLocation, left, start, send, safe, cancel: () => setState("idle") };
+  return { state, note, sharedAt, withLocation, left, start, sendNow, safe, cancel };
 }
 
 export type Sos = ReturnType<typeof useSos>;

@@ -1,5 +1,7 @@
+import json
 import os
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -8,11 +10,19 @@ import psycopg
 from db import connect
 
 
-def send(chat_id, text):
+LIVE_SECONDS = 3600  # Telegram keeps the pin live for one hour
+
+
+def telegram(method, **params):
     token = os.environ["TELEGRAM_TOKEN"]
-    data = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode()
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    urllib.request.urlopen(url, data=data, timeout=10)
+    data = urllib.parse.urlencode(params).encode()
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    with urllib.request.urlopen(url, data=data, timeout=10) as response:
+        return json.load(response)["result"]
+
+
+def send(chat_id, text):
+    telegram("sendMessage", chat_id=chat_id, text=text)
 
 
 def check():
@@ -92,6 +102,55 @@ def notify_safe():
             print("Safe message sent", flush=True)
 
 
+def live_location():
+    with connect(autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT a.id, c.telegram_chat_id, t.status, t.lat, t.lng, "
+            "t.location_updated_at, a.live_message_id, a.live_pushed_at "
+            "FROM alerts a "
+            "JOIN trips t ON t.id = a.trip_id "
+            "JOIN contacts c ON c.id = a.contact_id "
+            "WHERE t.is_sos AND a.sent_at IS NOT NULL AND t.lat IS NOT NULL "
+            "AND NOT a.live_stopped "
+            "AND a.sent_at > now() - make_interval(secs => %s)",
+            (LIVE_SECONDS,),
+        ).fetchall()
+
+        for alert_id, chat_id, status, lat, lng, updated, message_id, pushed in rows:
+            try:
+                if status == "safe":
+                    if message_id is not None:
+                        telegram("stopMessageLiveLocation",
+                                 chat_id=chat_id, message_id=message_id)
+                    conn.execute(
+                        "UPDATE alerts SET live_stopped = true WHERE id = %s",
+                        (alert_id,),
+                    )
+                elif message_id is None:
+                    result = telegram("sendLocation", chat_id=chat_id, latitude=lat,
+                                      longitude=lng, live_period=LIVE_SECONDS)
+                    conn.execute(
+                        "UPDATE alerts SET live_message_id = %s, live_pushed_at = %s "
+                        "WHERE id = %s",
+                        (result["message_id"], updated, alert_id),
+                    )
+                    print("Live location started", flush=True)
+                elif updated is not None and (pushed is None or updated > pushed):
+                    try:
+                        telegram("editMessageLiveLocation", chat_id=chat_id,
+                                 message_id=message_id, latitude=lat, longitude=lng)
+                        print("Live location updated", flush=True)
+                    except urllib.error.HTTPError as error:
+                        if error.code != 400:  # 400: unchanged or expired
+                            raise
+                    conn.execute(
+                        "UPDATE alerts SET live_pushed_at = %s WHERE id = %s",
+                        (updated, alert_id),
+                    )
+            except OSError as error:
+                print(f"Live location failed, will retry: {error}", flush=True)
+
+
 if __name__ == "__main__":
     os.environ["TELEGRAM_TOKEN"]  # stop at once if the token is missing
     print("Worker started", flush=True)
@@ -99,6 +158,7 @@ if __name__ == "__main__":
         try:
             check()
             notify_safe()
+            live_location()
         except psycopg.OperationalError as error:
             print(f"Database unavailable, will retry: {error}", flush=True)
-        time.sleep(10)
+        time.sleep(2)
